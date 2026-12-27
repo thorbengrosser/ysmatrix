@@ -63,10 +63,10 @@ export function renderText(text, style = "loud") {
 const u16 = (n) => [n & 255, n >> 8];
 export const hexToRgb = (h) => h.match(/\w\w/g).map((x) => parseInt(x, 16));
 
-/** LZW-compress indexes 0-3 into GIF sub-blocks. */
-function lzw(px) {
-  const out = [], CLEAR = 4, END = 5;
-  let acc = 0, bits = 0, size = 3, next = 6, dict = new Map();
+/** LZW-compress palette indexes below 2^min into GIF sub-blocks. */
+function lzw(px, min) {
+  const out = [], CLEAR = 1 << min, END = CLEAR + 1;
+  let acc = 0, bits = 0, size = min + 1, next = END + 1, dict = new Map();
   const put = (code) => {
     acc |= code << bits;
     for (bits += size; bits >= 8; bits -= 8) { out.push(acc & 255); acc >>>= 8; }
@@ -74,13 +74,13 @@ function lzw(px) {
   put(CLEAR);
   let cur = px[0];
   for (let i = 1; i < px.length; i++) {
-    const key = (cur << 2) | px[i], hit = dict.get(key);
+    const key = (cur << 8) | px[i], hit = dict.get(key);
     if (hit !== undefined) { cur = hit; continue; }
     put(cur);
     if (next < 4096) {
       if (next === 1 << size) size++;
       dict.set(key, next++);
-    } else { put(CLEAR); dict = new Map(); size = 3; next = 6; }
+    } else { put(CLEAR); dict = new Map(); size = min + 1; next = END + 1; }
     cur = px[i];
   }
   put(cur);
@@ -89,21 +89,27 @@ function lzw(px) {
   if (bits) out.push(acc & 255);
   const blocks = [];
   for (let i = 0; i < out.length; i += 255) blocks.push(Math.min(255, out.length - i), ...out.slice(i, i + 255));
-  return [2, ...blocks, 0];
+  return [min, ...blocks, 0];
 }
 
 /** Endless GIF with full frames and one constant delay, which cheap panels play most reliably. */
-export function encodeGif({ frames, delay }, color) {
-  const bytes = [..."GIF89a"].map((c) => c.charCodeAt(0));
-  bytes.push(...u16(W), ...u16(H), 0x91, 0, 0, 0, 0, 0, ...hexToRgb(color), ...hexToRgb(COLORS.light), 0, 0, 0);
-  bytes.push(0x21, 0xff, 11, ...[..."NETSCAPE2.0"].map((c) => c.charCodeAt(0)), 3, 1, 0, 0, 0);
+export function encodeFrames(frames, palette, delay) {
+  if (palette.length > 256) throw new Error("A GIF can use at most 256 colours");
+  const min = Math.max(2, Math.ceil(Math.log2(palette.length)));
+  const ascii = (t) => [...t].map((c) => c.charCodeAt(0));
+  const bytes = [...ascii("GIF89a"), ...u16(W), ...u16(H), 0x80 | (min - 1) * 0x11, 0, 0];
+  for (let i = 0; i < 1 << min; i++) bytes.push(...(palette[i] ?? [0, 0, 0]));
+  bytes.push(0x21, 0xff, 11, ...ascii("NETSCAPE2.0"), 3, 1, 0, 0, 0);
   for (const f of frames) {
     bytes.push(0x21, 0xf9, 4, 4, ...u16(delay), 0, 0, 0x2c, 0, 0, 0, 0, ...u16(W), ...u16(H), 0);
-    for (const b of lzw(f)) bytes.push(b);
+    for (const b of lzw(f, min)) bytes.push(b);
   }
   bytes.push(0x3b);
   return Uint8Array.from(bytes);
 }
+
+export const encodeGif = ({ frames, delay }, color) =>
+  encodeFrames(frames, [[0, 0, 0], hexToRgb(color), hexToRgb(COLORS.light)], delay);
 
 // Pixel bitmaps of the font Jersey 10, SIL Open Font License 1.1, see fonts/jersey-10_LICENSE.txt.
 // Each entry: advance width, then 17 rows from the top; bit 0 is the leftmost pixel.

@@ -92,9 +92,14 @@ function chunks(slot, data) {
 function commit(slot, data, timestamp) {
   const digits = (String(slot + 1) + "0000000").slice(0, 8);
   const pre = digits.match(/../g).map((x) => parseInt(x, 16));
-  const hex = Array.from(data, (b) => b.toString(16).padStart(2, "0")).join(" ");
-  return tlv(53, [slot, ...pre, ...md5(new TextEncoder().encode(hex)), ...u32(timestamp)]);
+  return tlv(53, [slot, ...pre, ...contentKey(data), ...u32(timestamp)]);
 }
+
+/** The 16-byte key stored with a slot; the panel reports it back, so content can be recognised. */
+export function contentKey(data) {
+  return md5(new TextEncoder().encode(Array.from(data, (b) => b.toString(16).padStart(2, "0")).join(" ")));
+}
+export const toHex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -117,6 +122,22 @@ export function textUpload(slot, body, w, h, { scroll = true, speed = 9, size = 
     [...itemPrefix(slot), 20, 3, scroll ? 0 : 1, speed, 3, 17, 10, 0, 1, 0, 6, 1, 0, size, 0, ...u16(w)],
     ...chunks(slot, body), commit(slot, body, timestamp)];
 }
+
+/** Text the panel keeps updating itself, e.g. "{hh}:{mm}", in its own font. */
+export function clockBody(format, options) {
+  const fields = { YYYY: [4, 0], YY: [2, 0], MM: [2, 1], DD: [2, 2], hh: [2, 3], mm: [2, 4], ss: [2, 5] };
+  const body = textBody("", options), out = [...body];
+  for (const part of format.split(/(\{\w+\})/)) {
+    const field = fields[part.slice(1, -1)];
+    if (part.startsWith("{") && field) out.push(6, ...field);
+    else out.push(...new TextEncoder().encode(part));
+  }
+  return Uint8Array.from(out);
+}
+
+// Live drawing: only renders immediately between drawStart and drawEnd.
+export const drawStart = [48, 1, 144], drawEnd = [48, 1, 101];
+export const drawRect = (x0, y0, x1, y1, [r, g, b]) => [50, 13, 1, r, g, b, 0, ...u16(x0), ...u16(y0), ...u16(x1), ...u16(y1)];
 
 // --- pictures ---------------------------------------------------------------------------
 
@@ -316,13 +337,15 @@ export class Panel {
 
   async getBrightness() { return (await this.query(query(6)))?.at(-1) ?? null; }
 
-  /** Used slot numbers, or null if the panel did not answer for all of them. */
+  /** Used slots as a Map of number to content key (hex), or null if the panel did not answer for all. */
   async usedSlots() {
-    const used = [];
+    const used = new Map();
     for (let s = 0; s < MAX_SLOTS; s += 10) {
       const v = await this.query(query(53, ...Array.from({ length: 10 }, (_, i) => s + i)));
       if (!v) return null;
-      for (let i = 0; i + 21 <= v.length; i += 21) if (v.slice(i + 1, i + 21).some((x) => x)) used.push(v[i]);
+      for (let i = 0; i + 21 <= v.length; i += 21) {
+        if (v.slice(i + 1, i + 21).some((x) => x)) used.set(v[i], toHex(v.slice(i + 5, i + 21)));
+      }
     }
     return used;
   }
@@ -330,11 +353,11 @@ export class Panel {
   async show(slot) { await this.send(power(true)); await this.send(play(slot)); }
   async loop(slots) { await this.send(power(true)); await this.send(playLoop(slots)); }
 
-  async upload(payloads, slot, onProgress = () => {}) {
+  async upload(payloads, slot, onProgress = () => {}, show = true) {
     for (let i = 0; i < payloads.length; i++) {
       await this.send(payloads[i]);
       onProgress((i + 1) / payloads.length);
     }
-    await this.show(slot);
+    if (show) await this.show(slot);
   }
 }

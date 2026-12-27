@@ -84,3 +84,96 @@ def test_40c3_text_gif_decodes_to_the_drawn_frames(text, style):
         gif.seek(i)
         assert gif.info["duration"] == out["delay"] * 10
         assert gif.convert("RGB").tobytes() == bytes(b for v in frame for b in palette[v])
+
+
+# --- scenes -------------------------------------------------------------------------------
+
+SCENE = """
+export default { name: "Test", mode: ["gif", "live", "preload"], seconds: 2, fps: 10, every: 60, end: "11:00",
+  inputs: { who: "Größe" },
+  draw({ g, t, now, until, inputs, mode }) {
+    g.squares(1, "green", t); g.box(0, 8, 64, 20, "orange"); g.scroll(inputs.who + " long enough to scroll", 12, "black", t);
+    g.text(String(until("11:00").minutes), 32, 40, "pink", { size: 2, align: "center" });
+    g.icon("star", 40 - t * 4, 34, "teal"); g.pixel(0, 63, mode === "live" ? "white" : "#123456");
+  } };
+"""
+
+
+def scene_js(body: str, **data):
+    code = f"""
+        import * as sc from {json.dumps((MODULE.parent / "scene.js").as_uri())};
+        import * as ys from {json.dumps(MODULE.as_uri())};
+        const d = {json.dumps(data)}, scene = sc.compileScene(d.scene), now = new Date(2026, 11, 28, 10, 40, 20);
+        console.log(JSON.stringify(await (async () => {{ {body} }})(), (k, x) => ArrayBuffer.isView(x) ? Array.from(x) : x));
+    """
+    out = subprocess.run(["node", "--input-type=module"], input=code, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def rgb_bytes(px):
+    return bytes(b for v in px for b in (v >> 16, v >> 8 & 255, v & 255))
+
+
+def test_scene_gif_decodes_to_the_drawn_frames():
+    out = scene_js("""const o = { now, inputs: scene.inputs }, gif = sc.sceneGif(scene, o);
+        return { gif: gif.data, seconds: gif.seconds, frames: [...Array(gif.count).keys()].map((i) =>
+            sc.drawAt(scene, { ...o, t: i / 10, now: new Date(+now + i * 100) })) };""", scene=SCENE)
+    gif = Image.open(io.BytesIO(bytes(out["gif"])))
+    assert (gif.size, gif.n_frames, out["seconds"]) == ((64, 64), 20, 2)
+    for i, px in enumerate(out["frames"]):
+        gif.seek(i)
+        assert gif.convert("RGB").tobytes() == rgb_bytes(px)
+
+
+def test_live_rectangles_reproduce_every_frame():
+    out = scene_js("""const seq = []; let prev = null;
+        for (let i = 0; i < 12; i++) {
+          const px = sc.drawAt(scene, { t: i / 3, now, inputs: scene.inputs, mode: "live" });
+          seq.push({ px, sent: sc.diffRects(prev, px).map((r) => ys.drawRect(...r)) }); prev = px;
+        }
+        return { seq, same: sc.diffRects(prev, prev).length };""", scene=SCENE)
+    assert out["same"] == 0
+    screen = [0xFF00FF] * 4096  # unknown content at the start
+    for step in out["seq"]:
+        for raw in step["sent"]:
+            value = framing.parse_tlvs(bytes(raw))[0][1]
+            color, corners = tuple(value[1:4]), [int.from_bytes(value[i:i + 2], "little") for i in (5, 7, 9, 11)]
+            assert bytes(raw) == cmd.draw_rect(*corners, color)
+            for y in range(corners[1], corners[3] + 1):
+                for x in range(corners[0], corners[2] + 1):
+                    screen[y * 64 + x] = color[0] << 16 | color[1] << 8 | color[2]
+        assert screen == step["px"]
+
+
+def test_preload_steps_follow_the_clock():
+    out = scene_js("""const p = sc.preloadSteps(scene, { now, inputs: scene.inputs, setup: 60 });
+        const clock = (i) => p.at(i).toTimeString().slice(0, 8);
+        return { count: p.count, times: [0, 1, p.count - 1].map(clock), seconds: [p.seconds(1), p.seconds(p.count - 1)],
+            left: sc.until("11:00", p.at(1)).minutes };""", scene=SCENE)
+    assert out == {"count": 20, "times": ["10:41:00", "10:42:00", "11:00:00"], "seconds": [60, 3600], "left": 18}
+
+
+def test_long_preloads_get_coarser_far_from_the_end():
+    out = scene_js("""const p = sc.preloadSteps(scene, { now: new Date(2026, 11, 27, 20, 36, 5), inputs: {}, setup: 90 });
+        return { count: p.count, sum: [...Array(p.count - 1).keys()].slice(1).reduce((a, i) => a + p.seconds(i), 0),
+            span: (p.at(p.count - 1) - p.at(1)) / 1000, last: p.seconds(p.count - 2), far: p.seconds(1) };""",
+        scene=SCENE.replace('"11:00",\n', '"2026-12-28T11:00",\n'))
+    assert out["count"] < 45 and out["sum"] == out["span"] and (out["last"], out["far"]) == (60, 3600)
+
+
+def test_plan_picks_the_latest_entry_and_wraps_over_midnight():
+    plan = 'export default { mode: "plan", plan: [{ at: "09:00", slot: 1, brightness: 9 }, { at: "18:00", slot: 3 }, { at: "23:30", brightness: 2 }] };'
+    out = scene_js("return [[8, 0], [9, 0], [18, 5], [23, 45]].map(([h, m]) => sc.planAt(scene.plan, new Date(2026, 0, 1, h, m)));", scene=plan)
+    assert out == [{"slot": 3, "brightness": 2}, {"slot": 1, "brightness": 9}, {"slot": 3, "brightness": 9}, {"slot": 3, "brightness": 2}]
+
+
+def test_panel_clock_and_time_match_python():
+    import datetime
+    assert bytes(js("ys.clockBody('{hh}:{mm}', {color: [1, 2, 3]})")) == cmd.text_body("{hh}:{mm}", color=(1, 2, 3), clock_fields=True)
+    assert bytes(js("ys.setTime(new Date(2026, 11, 28, 9, 5, 7, 123))")) == cmd.set_time(datetime.datetime(2026, 12, 28, 9, 5, 7, 123000))
+
+
+def test_example_scenes_draw():
+    for path in (MODULE.parent / "examples").glob("*.js"):
+        assert any(scene_js("return sc.drawAt(scene, { now, inputs: scene.inputs });", scene=path.read_text()))

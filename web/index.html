@@ -12,14 +12,14 @@
          background:var(--bg); color:var(--fg); font:16px/1.45 ui-monospace,Menlo,monospace }
   h1, h2, button { font-family:"Jersey 10",ui-monospace,monospace; font-weight:400; letter-spacing:.025em }
   h1 { font-size:2.75rem; line-height:1; margin:0; color:var(--key) }
-  h2 { display:inline-block; font-size:1.5rem; line-height:1; margin:0 0 .75rem; padding:.2rem .5rem; background:var(--key); color:var(--bg) }
+  h2 { display:block; width:fit-content; font-size:1.5rem; line-height:1; margin:0 0 .75rem; padding:.2rem .5rem; background:var(--key); color:var(--bg) }
   section { border:1px solid var(--line); padding:1rem; margin-top:1rem }
-  button, input { font:inherit; min-height:48px; border-radius:0 }
+  button, input, select, textarea { font:inherit; min-height:48px; border-radius:0 }
   button { font-family:"Jersey 10",ui-monospace,monospace; font-size:1.5rem; width:100%; border:1px solid var(--key); background:none; color:var(--key); padding:.5rem }
   button.main { background:var(--key); color:var(--bg) }
   button.confirm { background:var(--warn); border-color:var(--warn); color:var(--bg) }
   button:disabled { opacity:.4 }
-  input[type=text], input[type=number] { width:100%; background:#0b1f09; color:var(--fg); border:1px solid var(--line); padding:.5rem }
+  input[type=text], input[type=number], input[type=datetime-local], select, textarea { width:100%; background:#0b1f09; color:var(--fg); border:1px solid var(--line); padding:.5rem }
   input[type=file] { width:100%; padding:.6rem 0 } input[type=range] { width:100%; accent-color:var(--key) }
   .squares { height:10px; margin:.75rem 0; background:repeating-linear-gradient(90deg,var(--key) 0 10px,transparent 10px 20px) }
   fieldset { border:0; padding:0; margin:.75rem 0 0 } legend { padding:0 0 .25rem }
@@ -33,6 +33,9 @@
   #status { margin:.75rem 0; min-height:3em; overflow-wrap:anywhere } #status.err { color:var(--warn) }
   progress { width:100%; height:12px; accent-color:var(--key) }
   #slots { display:grid; grid-template-columns:repeat(auto-fill,minmax(56px,1fr)); gap:.5rem }
+  #scenePreview { display:block; width:192px; height:192px; margin:1rem auto 0; image-rendering:pixelated; background:#000 }
+  summary { min-height:48px; padding:.7rem 0; color:var(--key) } .check { width:28px; min-height:28px; accent-color:var(--key) }
+  #sceneNote { display:block; min-height:3em; margin-top:.5rem; overflow-wrap:anywhere }
   #preview { display:block; width:192px; height:192px; margin:.75rem auto 0; object-fit:contain; image-rendering:pixelated; background:#000 }
   small { opacity:.8 } [hidden] { display:none !important }
 </style>
@@ -50,6 +53,28 @@
     <label for="bright">Brightness <span id="brightVal"></span></label>
     <input id="bright" type="range" min="1" max="15" value="8">
     <div class="row"><button id="on">On</button><button id="off">Off</button></div>
+  </section>
+
+  <section>
+    <h2>Scene</h2>
+    <select id="scene" aria-label="Scene"></select>
+    <details><summary>Add a scene</summary>
+      <input id="sceneFile" type="file" accept=".js,.txt,text/javascript,text/plain" aria-label="Open a scene file">
+      <textarea id="sceneCode" rows="5" placeholder="or paste the scene code here" aria-label="Scene code" autocapitalize="off" autocorrect="off" spellcheck="false" style="width:100%"></textarea>
+      <button id="sceneAdd">Add pasted scene</button>
+      <small>Scenes are programs. Only add ones you trust.</small></details>
+    <div id="sceneInputs"></div>
+    <fieldset id="modeSet"><legend>Mode</legend><div id="modes" class="pick"></div></fieldset>
+    <canvas id="scenePreview" width="64" height="64" role="img" aria-label="Preview of the scene"></canvas>
+    <small id="sceneNote"></small>
+    <div class="row"><button id="run" class="main">Run scene</button><button id="stop" hidden>Stop</button></div>
+    <div class="row"><button id="sceneRemove">Remove this scene</button></div>
+  </section>
+
+  <section>
+    <h2>Panel clock</h2>
+    <small>Keeps running with the phone away, until the backpack is switched off.</small>
+    <div class="row"><button id="sendClock">Send clock</button></div>
   </section>
 
   <section>
@@ -84,10 +109,11 @@
 </div>
 
 <script type="module">
-import * as ys from "./ysmatrix.js?v=3";
-import * as c3 from "./c3text.js?v=3";
+import * as ys from "./ysmatrix.js?v=4";
+import * as c3 from "./c3text.js?v=4";
+import * as sc from "./scene.js?v=4";
 const $ = (id) => document.getElementById(id);
-let panel = null, used = [], picked = null, busy = false, armed = null;
+let panel = null, used = new Map(), session = null, picked = null, busy = false, armed = null;
 
 function say(msg, err = false) { $("status").textContent = msg; $("status").className = err ? "err" : ""; }
 
@@ -102,15 +128,19 @@ function disarm() {
 async function act(fn) {
   if (busy) return;
   busy = true;
+  const running = session;
+  session = null;
   document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-  try { await fn(); }
+  try { if (running) await endSession(running); await fn(); }
   catch (e) { if (e?.name === "NotFoundError") say("No backpack chosen."); else say(e?.message || String(e), true); }
   finally {
     busy = false;
     $("bar").hidden = true;
     document.querySelectorAll("button").forEach((b) => { b.disabled = false; });
     $("sendFile").disabled = !picked;
-    $("loop").disabled = !used?.length;
+    $("loop").disabled = !used?.size;
+    $("stop").hidden = !session;
+    $("sceneRemove").disabled = $("scene").value === "example";
   }
 }
 
@@ -123,25 +153,25 @@ const slotNo = () => {
 function noteSlot() {
   disarm();
   const n = $("slot").valueAsNumber;
-  $("slotNote").textContent = used === null ? "Could not read which slots are in use." : used.includes(n) ? `Slot ${n} is in use. Sending replaces it.` : "";
+  $("slotNote").textContent = used === null ? "Could not read which slots are in use." : used.has(n) ? `Slot ${n} is in use. Sending replaces it.` : "";
 }
 
 function drawSlots() {
-  $("slots").replaceChildren(...(used ?? []).map((s) => {
+  $("slots").replaceChildren(...[...(used?.keys() ?? [])].sort((a, b) => a - b).map((s) => {
     const b = document.createElement("button");
     b.textContent = s;
     b.setAttribute("aria-label", `Show slot ${s}`);
     b.onclick = () => act(async () => { await panel.show(s); say(`Showing slot ${s}.`); });
     return b;
   }));
-  if (!used?.length) $("slots").textContent = used ? "Nothing stored yet." : "Could not read the slots.";
+  if (!used?.size) $("slots").textContent = used ? "Nothing stored yet." : "Could not read the slots.";
   noteSlot();
 }
 
 /** Uploading deletes what is in the slot, so a used (or unknown) slot takes a second tap. */
 function needsSecondTap(button) {
   const n = slotNo();
-  if (armed?.button === button || (used && !used.includes(n))) { disarm(); return false; }
+  if (armed?.button === button || (used && !used.has(n))) { disarm(); return false; }
   disarm();
   armed = { button, label: button.textContent };
   button.textContent = used ? `Replace slot ${n}? Tap again` : `Slot ${n} may be in use. Tap again`;
@@ -154,7 +184,7 @@ async function upload(payloads, slot) {
   $("bar").hidden = false;
   say(`Sending to slot ${slot}. Keep this page open.`);
   await panel.upload(payloads, slot, (p) => { $("bar").value = p; });
-  if (used && !used.includes(slot)) used = [...used, slot].sort((a, b) => a - b);
+  used?.set(slot, "");
   drawSlots();
   say(`Done. Showing slot ${slot}.`);
 }
@@ -165,6 +195,7 @@ $("connect").onclick = () => act(async () => {
   const p = await ys.Panel.request();
   p.device.addEventListener("gattserverdisconnected", () => {
     if (panel !== p) return;
+    if (session) { session.stop().catch(() => {}); session = null; $("stop").hidden = true; }
     $("controls").hidden = true;
     $("connect").textContent = "Connect backpack";
     say("Disconnected.");
@@ -176,6 +207,7 @@ $("connect").onclick = () => act(async () => {
   const level = await p.getBrightness();
   if (level) $("bright").value = level;
   $("brightVal").textContent = level ?? "";
+  await p.send(ys.setTime(new Date())); // the panel forgets the time when switched off
   say("Reading stored slots…");
   used = await p.usedSlots();
   drawSlots();
@@ -189,7 +221,7 @@ $("bright").onchange = () => act(async () => { await panel.send(ys.brightness(+$
 $("on").onclick = () => act(async () => { await panel.send(ys.power(true)); say("Panel on."); });
 $("off").onclick = () => act(async () => { await panel.send(ys.power(false)); say("Panel off."); });
 $("slot").oninput = noteSlot;
-$("loop").onclick = () => act(async () => { await panel.loop(used); say(`Looping ${used.length} slots.`); });
+$("loop").onclick = () => act(async () => { await panel.loop([...used.keys()].sort((a, b) => a - b)); say(`Looping ${used.size} slots.`); });
 
 $("file").onchange = () => act(async () => {
   disarm();
@@ -267,7 +299,228 @@ $("sendText").onclick = () => act(async () => {
   await upload(ys.graphicUpload(slot, data, panel.width, panel.height, { playSeconds }), slot);
 });
 
-if (navigator.bluetooth) { say("Version 3. Close the LOY app, then connect."); $("connect").disabled = false; }
+$("sendClock").onclick = () => act(async () => {
+  if (needsSecondTap($("sendClock"))) return;
+  const slot = slotNo(), body = ys.clockBody("{hh}:{mm}", { color: c3.hexToRgb(c3.COLORS.green) });
+  await panel.send(ys.setTime(new Date()));
+  await upload(ys.textUpload(slot, body, panel.width, panel.height, { scroll: false }), slot);
+});
+
+// --- scenes ----------------------------------------------------------------------------------
+// Scenes and settings stay in this browser. Storage can be missing or full, so it is never relied on.
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(`ysmatrix.${k}`)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(`ysmatrix.${k}`, JSON.stringify(v)); return true; } catch { return false; } },
+};
+let scenes = store.get("scenes", {}), example = "", scene = null, data = null, dataError = "", sceneTimer = 0, loadNo = 0;
+
+function listScenes(select) {
+  const options = Object.keys(scenes).map((name) => new Option(name, `own:${name}`));
+  if (example) options.push(new Option("Talk countdown (example)", "example"));
+  $("scene").replaceChildren(...options);
+  if (select) $("scene").value = select;
+  openScene();
+}
+
+function addScene(code) {
+  const { name } = sc.compileScene(code), isNew = !(name in scenes);
+  scenes[name] = code;
+  const kept = store.set("scenes", scenes);
+  listScenes(`own:${name}`);
+  say(`${isNew ? "Added" : "Updated"} "${name}".${kept ? "" : " This browser could not save it, so it is gone after a reload."}`);
+}
+
+const sceneMode = () => document.querySelector("input[name=mode]:checked")?.value ?? scene.modes[0];
+
+function sceneValues() {
+  const values = {};
+  for (const el of $("sceneInputs").querySelectorAll("[data-key]")) {
+    values[el.dataset.key] = el.type === "checkbox" ? el.checked : el.type === "number" ? (Number.isFinite(el.valueAsNumber) ? el.valueAsNumber : 0) : el.value;
+  }
+  return values;
+}
+
+const web = {
+  async fetchText(url, options) {
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 15000);
+    try {
+      const res = await fetch(url, { ...options, signal: stop.signal });
+      if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
+      return await res.text();
+    } catch (e) {
+      if (e.name === "TypeError") throw new Error(`Could not reach ${url}. It may be offline or not allow web pages (CORS)`);
+      if (e.name === "AbortError") throw new Error(`${url} took too long`);
+      throw e;
+    } finally { clearTimeout(timer); }
+  },
+  async fetchJson(url, options) { return JSON.parse(await web.fetchText(url, options)); },
+};
+const loadData = async (s, inputs) => (s.load ? s.load({ inputs, now: new Date(), ...web }) : null);
+
+function openScene() {
+  disarm();
+  clearInterval(sceneTimer);
+  const id = $("scene").value;
+  scene = null;
+  data = null;
+  dataError = "";
+  $("sceneInputs").replaceChildren();
+  $("sceneRemove").disabled = id === "example";
+  $("run").disabled = busy || !id;
+  if (!id) { $("sceneNote").textContent = "No scenes yet."; return; }
+  try { scene = sc.compileScene(id === "example" ? example : scenes[id.slice(4)]); }
+  catch (e) { $("sceneNote").textContent = e.message; return; }
+  const saved = store.get("inputs", {})[id] ?? {};
+  for (const [key, standard] of Object.entries(scene.inputs)) {
+    const label = document.createElement("label"), input = document.createElement("input"), value = saved[key] ?? standard;
+    label.textContent = key;
+    input.dataset.key = key;
+    if (typeof standard === "boolean") { input.type = "checkbox"; input.className = "check"; input.checked = value; }
+    else {
+      input.type = typeof standard === "number" ? "number" : /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(standard) ? "datetime-local" : "text";
+      if (input.type === "number") input.step = "any";
+      input.value = value;
+    }
+    label.append(input);
+    $("sceneInputs").append(label);
+  }
+  $("modes").replaceChildren(...scene.modes.map((m, i) => {
+    const label = document.createElement("label"), input = document.createElement("input");
+    label.style.flex = "1";
+    Object.assign(input, { type: "radio", name: "mode", value: m, checked: i === 0 });
+    label.append(input, m);
+    return label;
+  }));
+  $("modeSet").hidden = scene.modes.length < 2;
+  previewScene(true);
+}
+
+async function previewScene(reload) {
+  disarm();
+  clearInterval(sceneTimer);
+  if (!scene) return;
+  const mine = ++loadNo, s = scene, inputs = sceneValues();
+  if (reload && s.load) {
+    $("sceneNote").textContent = "Loading data…";
+    try { const d = await loadData(s, inputs); if (mine !== loadNo) return; data = d; dataError = ""; }
+    catch (e) { if (mine !== loadNo) return; dataError = e.message; }
+  }
+  if (dataError) { $("sceneNote").textContent = dataError; return; }
+  const mode = sceneMode(), g = $("scenePreview").getContext("2d"), img = g.createImageData(64, 64), began = Date.now();
+  let steps = null, n = 0;
+  const show = (px) => {
+    px.forEach((v, i) => { img.data[i * 4] = v >> 16; img.data[i * 4 + 1] = (v >> 8) & 255; img.data[i * 4 + 2] = v & 255; img.data[i * 4 + 3] = 255; });
+    g.putImageData(img, 0, 0);
+  };
+  const tick = () => {
+    try {
+      if (mode === "plan") {
+        const p = sc.planAt(s.plan);
+        $("sceneNote").textContent = `Entries: ${s.plan.length}. Now: ${p.slot === undefined ? "" : `slot ${p.slot} `}${p.brightness ? `brightness ${p.brightness}` : ""}`;
+        clearInterval(sceneTimer);
+      } else if (steps) {
+        show(steps.draw(n));
+        $("sceneNote").textContent = `Uses ${steps.count} slots, one picture each. Shown: ${steps.at(n).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+        n = (n + 1) % steps.count;
+      } else {
+        const t = (Date.now() - began) / 1000, length = s.seconds ?? 4;
+        show(sc.drawAt(s, { t: mode === "gif" ? t % length : t, data, inputs, mode }));
+        $("sceneNote").textContent = mode === "gif" ? `${length} s animation, saved to the slot below.` : "Runs while this page stays open on screen.";
+      }
+    } catch (e) { clearInterval(sceneTimer); $("sceneNote").textContent = `Scene error: ${e.message}`; }
+  };
+  try { if (mode === "preload") steps = sc.preloadSteps(s, { data, inputs }); }
+  catch (e) { $("sceneNote").textContent = e.message; return; }
+  tick();
+  sceneTimer = setInterval(tick, steps ? 1000 : 1000 / Math.min(20, s.fps ?? (mode === "live" ? 4 : 10)));
+}
+
+let typing = 0;
+$("sceneInputs").addEventListener("input", () => {
+  const all = store.get("inputs", {});
+  all[$("scene").value] = sceneValues();
+  store.set("inputs", all);
+  clearTimeout(typing);
+  typing = setTimeout(() => previewScene(true), 500);
+});
+$("modes").addEventListener("input", () => previewScene(false));
+$("scene").onchange = openScene;
+$("sceneAdd").onclick = () => act(async () => { addScene($("sceneCode").value); $("sceneCode").value = ""; });
+$("sceneFile").onchange = () => act(async () => {
+  const file = $("sceneFile").files[0];
+  if (file) addScene(await file.text());
+  $("sceneFile").value = "";
+});
+$("sceneRemove").onclick = () => act(async () => {
+  const name = $("scene").value.slice(4);
+  if (armed?.button !== $("sceneRemove")) {
+    disarm();
+    armed = { button: $("sceneRemove"), label: "Remove this scene" };
+    $("sceneRemove").textContent = `Remove "${name}"? Tap again`;
+    $("sceneRemove").classList.add("confirm");
+    return;
+  }
+  disarm();
+  delete scenes[name];
+  store.set("scenes", scenes);
+  listScenes();
+  say(`Removed "${name}" from this page.`);
+});
+
+async function endSession(s) { await s.stop(); }
+$("stop").onclick = () => act(async () => { say("Stopped."); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) session?.redraw(); });
+
+/** Slots a preload may use: free ones from 59 down, then those still holding an earlier preload. */
+function preloadSlots(count) {
+  if (!used) throw new Error("Could not read which slots are in use. Reconnect and try again");
+  const mine = new Set(store.get("preload", [])), all = [...Array(60).keys()].reverse();
+  const slots = [...all.filter((n) => used.has(n) && mine.has(used.get(n))), ...all.filter((n) => !used.has(n))];
+  if (slots.length < count) throw new Error(`This needs ${count} slots, but only ${slots.length} are free. Use longer steps or a later start`);
+  return slots.slice(0, count);
+}
+
+$("run").onclick = () => act(async () => {
+  if (!scene) throw new Error("Choose a scene first");
+  const s = scene, mode = sceneMode(), inputs = sceneValues();
+  if (mode === "gif" && needsSecondTap($("run"))) return;
+  const fresh = mode === "plan" ? null : await loadData(s, inputs);
+  if (mode === "gif") {
+    const slot = slotNo(), gif = sc.sceneGif(s, { inputs, data: fresh });
+    await upload(ys.graphicUpload(slot, gif.data, 64, 64, { playSeconds: Math.max(1, Math.ceil(gif.seconds)) }), slot);
+  } else if (mode === "preload") {
+    let steps = sc.preloadSteps(s, { inputs, data: fresh });
+    steps = sc.preloadSteps(s, { inputs, data: fresh, setup: steps.count * sc.PRELOAD_SETUP });
+    const slots = preloadSlots(steps.count), keys = store.get("preload", []);
+    $("bar").value = 0;
+    $("bar").hidden = false;
+    say(`Sending ${steps.count} pictures. Keep this page open until it says it is running.`);
+    const { late } = await sc.runPreload(panel, steps, slots, {
+      onProgress: (p) => { $("bar").value = p; },
+      onStored: (slot, key) => { used.set(slot, key); keys.push(key); store.set("preload", keys.slice(-300)); },
+    });
+    drawSlots();
+    say(`Running on the backpack until ${steps.at(steps.count - 1).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. You can lock the phone.${late ? ` It started ${late} s late.` : ""}`);
+  } else {
+    const label = mode === "plan" ? "Plan running." : `Running "${s.name}" live.`;
+    const Session = mode === "plan" ? sc.PlanSession : sc.LiveSession;
+    const next = new Session(panel, s, inputs, {
+      load: s.load ? () => loadData(s, inputs) : null,
+      onStatus: (note, error) => {
+        if (error) { say(error.message, true); if (session === next) { session = null; $("stop").hidden = true; } }
+        else if (session === next && !busy) say(`${label}${note} Keep this page open.`);
+      },
+    });
+    await next.start(fresh);
+    session = next;
+    say(`${label} Keep this page open.`);
+  }
+});
+
+example = await fetch("examples/countdown.js?v=4").then((r) => (r.ok ? r.text() : "")).catch(() => "");
+listScenes();
+
+if (navigator.bluetooth) { say("Version 4. Close the LOY app, then connect."); $("connect").disabled = false; }
 else say("This browser has no Web Bluetooth. On an iPhone, open this page in the Bluefy app.", true);
 </script>
 </body>

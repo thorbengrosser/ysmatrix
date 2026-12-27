@@ -92,7 +92,8 @@ An `AsyncClient` with the same methods exists for asyncio. See
 text in the 40C3 look and stored slots. It uses Web Bluetooth, which iPhone browsers lack by default, so
 open the page in the [Bluefy](https://apps.apple.com/app/id1492822055) app there. The page must be
 served over HTTPS, for example with GitHub Pages. Its bytes are tested against the Python package,
-but it has not been tried on a real panel yet.
+and connecting from an iPhone works. It also runs small scripted graphics, see
+[web/SCENES.md](web/SCENES.md); the newer parts still need testing on a real panel.
 
 ## Supported devices
 
