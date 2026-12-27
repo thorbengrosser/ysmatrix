@@ -1,7 +1,9 @@
 // Browser port of the parts of ysmatrix needed on a phone. Same names and bytes as the Python
 // package; tests/test_web.py compares the two. See docs/protocol.md for the wire format.
 
-export const SERVICE = 0xfff0, NOTIFY = 0xfff1, WRITE = 0xfff2;
+// Full lowercase strings: Bluefy (iOS) rejects the 16-bit number form with a bare error "2".
+const uuid = (short) => `0000${short}-0000-1000-8000-00805f9b34fb`;
+export const SERVICE = uuid("fff0"), NOTIFY = uuid("fff1"), WRITE = uuid("fff2");
 export const MAX_SLOTS = 60, CHUNK_SIZE = 960;
 
 const u16 = (n) => [n & 255, (n >> 8) & 255];
@@ -184,6 +186,16 @@ export function md5(msg) {
   return s.flatMap((v) => u32(v));
 }
 
+/** Name the failing step: Bluefy rejects with bare numbers instead of Error objects. */
+async function step(name, promise) {
+  try { return await promise; }
+  catch (e) {
+    if (e?.name === "NotFoundError" && name === "opening the device list") throw e;
+    const hint = e === 2 || e === "2" ? " This also happens if you cancel, or if Bluetooth is off or not allowed for this browser." : "";
+    throw new Error(`Failed while ${name} (${e?.message || String(e)}).${hint}`);
+  }
+}
+
 // --- connection ---------------------------------------------------------------------------
 
 export class Panel {
@@ -202,23 +214,28 @@ export class Panel {
   constructor(device) { this.device = device; }
 
   static async request(bluetooth = navigator.bluetooth) {
-    return new Panel(await bluetooth.requestDevice({
-      filters: [{ namePrefix: "YS" }, { namePrefix: "TL" }], optionalServices: [SERVICE],
+    // The service is also a filter because Bluefy may only grant services listed there. Other
+    // gadgets share this service, so check the name of what was picked.
+    const device = await step("opening the device list", bluetooth.requestDevice({
+      filters: [{ namePrefix: "YS" }, { namePrefix: "TL" }, { services: [SERVICE] }], optionalServices: [SERVICE],
     }));
+    if (device.name && !/^(YS|TL)/.test(device.name)) throw new Error(`${device.name} is not a supported panel. Pick the one starting with YS or TL.`);
+    return new Panel(device);
   }
 
   get connected() { return !!this.device.gatt?.connected; }
 
   async connect() {
-    const server = await this.device.gatt.connect();
-    const service = await server.getPrimaryService(SERVICE);
-    this.tx = await service.getCharacteristic(WRITE);
-    const notify = await service.getCharacteristic(NOTIFY);
+    const server = await step("connecting", this.device.gatt.connect());
+    await sleep(300); // iOS browsers can need a moment before services are visible
+    const service = await step("finding the panel service", server.getPrimaryService(SERVICE));
+    this.tx = await step("finding the write channel", service.getCharacteristic(WRITE));
+    const notify = await step("finding the reply channel", service.getCharacteristic(NOTIFY));
     notify.addEventListener("characteristicvaluechanged", (e) => {
       const v = e.target.value;
       this.#onData(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
     });
-    await notify.startNotifications();
+    await step("turning on replies", notify.startNotifications());
   }
 
   disconnect() { this.device.gatt.disconnect(); }

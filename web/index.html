@@ -70,7 +70,7 @@
 </div>
 
 <script type="module">
-import * as ys from "./ysmatrix.js";
+import * as ys from "./ysmatrix.js?v=2";
 const $ = (id) => document.getElementById(id);
 let panel = null, used = [], picked = null, busy = false, armed = null;
 
@@ -220,7 +220,7 @@ $("sendText").onclick = () => act(async () => {
   await upload(ys.textUpload(slot, body, panel.width, panel.height), slot);
 });
 
-if (navigator.bluetooth) { say("Close the LOY app, then connect."); $("connect").disabled = false; }
+if (navigator.bluetooth) { say("Version 2. Close the LOY app, then connect."); $("connect").disabled = false; }
 else say("This browser has no Web Bluetooth. On an iPhone, open this page in the Bluefy app.", true);
 </script>
 </body>
