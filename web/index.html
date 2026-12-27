@@ -5,20 +5,29 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ysmatrix</title>
 <style>
+  @font-face { font-family:"Jersey 10"; src:url("fonts/jersey-10-latin-400-normal.woff2") format("woff2"); font-display:swap }
   :root { --bg:#031202; --fg:#dfeed5; --key:#75b54b; --line:#3b5831; --warn:#f28931; color-scheme:dark }
   * { box-sizing:border-box }
   body { margin:0 auto; max-width:34rem; padding:1.25rem 1rem calc(2rem + env(safe-area-inset-bottom));
          background:var(--bg); color:var(--fg); font:16px/1.45 ui-monospace,Menlo,monospace }
-  h1 { font-size:1.5rem; margin:0 } h2 { font-size:1rem; margin:0 0 .75rem; color:var(--key) }
+  h1, h2, button { font-family:"Jersey 10",ui-monospace,monospace; font-weight:400; letter-spacing:.025em }
+  h1 { font-size:2.75rem; line-height:1; margin:0; color:var(--key) }
+  h2 { display:inline-block; font-size:1.5rem; line-height:1; margin:0 0 .75rem; padding:.2rem .5rem; background:var(--key); color:var(--bg) }
   section { border:1px solid var(--line); padding:1rem; margin-top:1rem }
   button, input { font:inherit; min-height:48px; border-radius:0 }
-  button { width:100%; border:1px solid var(--key); background:none; color:var(--key); padding:.5rem }
-  button.main { background:var(--key); color:var(--bg); font-weight:700 }
-  button.confirm { background:var(--warn); border-color:var(--warn); color:var(--bg); font-weight:700 }
+  button { font-family:"Jersey 10",ui-monospace,monospace; font-size:1.5rem; width:100%; border:1px solid var(--key); background:none; color:var(--key); padding:.5rem }
+  button.main { background:var(--key); color:var(--bg) }
+  button.confirm { background:var(--warn); border-color:var(--warn); color:var(--bg) }
   button:disabled { opacity:.4 }
   input[type=text], input[type=number] { width:100%; background:#0b1f09; color:var(--fg); border:1px solid var(--line); padding:.5rem }
   input[type=file] { width:100%; padding:.6rem 0 } input[type=range] { width:100%; accent-color:var(--key) }
-  input[type=color] { width:64px; flex:none; padding:4px; background:none; border:1px solid var(--line) }
+  .squares { height:10px; margin:.75rem 0; background:repeating-linear-gradient(90deg,var(--key) 0 10px,transparent 10px 20px) }
+  fieldset { border:0; padding:0; margin:.75rem 0 0 } legend { padding:0 0 .25rem }
+  .pick { display:flex; flex-wrap:wrap; gap:.5rem }
+  .pick label { position:relative; margin:0; min-width:48px; height:48px; display:grid; place-items:center; border:1px solid var(--line) }
+  .pick input { position:absolute; inset:0; opacity:0; width:100%; height:100%; margin:0 }
+  .pick label:has(:checked) { outline:3px solid var(--fg); outline-offset:2px } .pick label:has(:focus-visible) { outline:3px dashed var(--fg); outline-offset:2px }
+  #styles label { flex:1 } #textPreview { display:block; width:192px; height:192px; margin:1rem auto 0; image-rendering:pixelated; background:#000 }
   :focus-visible { outline:3px solid var(--fg); outline-offset:2px }
   label { display:block; margin:.75rem 0 .25rem } .row { display:flex; gap:.5rem; margin-top:.75rem }
   #status { margin:.75rem 0; min-height:3em; overflow-wrap:anywhere } #status.err { color:var(--warn) }
@@ -30,6 +39,7 @@
 </head>
 <body>
 <h1>ysmatrix</h1>
+<div class="squares" aria-hidden="true"></div>
 <div id="status" role="status">Loading…</div>
 <progress id="bar" max="1" value="0" aria-label="Upload progress" hidden></progress>
 <button id="connect" class="main" disabled>Connect backpack</button>
@@ -56,9 +66,13 @@
   </section>
 
   <section>
-    <h2>Scrolling text</h2>
-    <div class="row" style="margin-top:0"><input id="text" type="text" maxlength="200" placeholder="Hello 40C3" aria-label="Text">
-    <input id="color" type="color" value="#75b54b" aria-label="Text colour"></div>
+    <h2>40C3 text</h2>
+    <input id="text" type="text" maxlength="60" placeholder="Wo gibt es Tschunk?" aria-label="Text">
+    <fieldset><legend>Colour</legend><div id="colors" class="pick"></div></fieldset>
+    <fieldset><legend>Style</legend><div id="styles" class="pick">
+      <label><input type="radio" name="style" value="loud" checked>Loud</label>
+      <label><input type="radio" name="style" value="quiet">Quiet</label></div></fieldset>
+    <canvas id="textPreview" width="64" height="64" role="img" aria-label="Preview of the text on the backpack"></canvas>
     <div class="row"><button id="sendText" class="main">Send text</button></div>
   </section>
 
@@ -70,7 +84,8 @@
 </div>
 
 <script type="module">
-import * as ys from "./ysmatrix.js?v=2";
+import * as ys from "./ysmatrix.js?v=3";
+import * as c3 from "./c3text.js?v=3";
 const $ = (id) => document.getElementById(id);
 let panel = null, used = [], picked = null, busy = false, armed = null;
 
@@ -210,17 +225,49 @@ $("sendFile").onclick = () => act(async () => {
   await upload(ys.graphicUpload(slot, data, panel.width, panel.height, { playSeconds }), slot);
 });
 
+// --- 40C3 text -----------------------------------------------------------------------------
+for (const [name, hex] of Object.entries(c3.COLORS)) {
+  const label = document.createElement("label"), input = document.createElement("input");
+  Object.assign(input, { type: "radio", name: "color", value: hex, checked: name === "green" });
+  input.setAttribute("aria-label", name);
+  label.style.background = hex;
+  label.append(input);
+  $("colors").append(label);
+}
+const chosen = (name) => document.querySelector(`input[name=${name}]:checked`).value;
+let preview = null, timer = 0;
+
+function drawPreview(n) {
+  const g = $("textPreview").getContext("2d"), img = g.createImageData(64, 64);
+  const pal = [[0, 0, 0], c3.hexToRgb(chosen("color")), c3.hexToRgb(c3.COLORS.light)];
+  preview.frames[n % preview.frames.length].forEach((v, i) => img.data.set([...pal[v], 255], i * 4));
+  g.putImageData(img, 0, 0);
+}
+
+function refreshPreview() {
+  disarm();
+  clearInterval(timer);
+  preview = c3.renderText($("text").value.trim() || $("text").placeholder, chosen("style"));
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { drawPreview(preview.frames.length >> 1); return; }
+  let n = 0;
+  drawPreview(0);
+  timer = setInterval(() => drawPreview(++n), preview.delay * 10);
+}
+for (const el of [$("text"), $("colors"), $("styles")]) el.addEventListener("input", refreshPreview);
+refreshPreview();
+
 $("sendText").onclick = () => act(async () => {
   const text = $("text").value.trim();
   if (!text) throw new Error("Type some text first");
-  const color = $("color").value.match(/\w\w/g).map((x) => parseInt(x, 16));
-  const body = ys.textBody(text, { color });
+  const bad = c3.missing(text);
+  if (bad.length) throw new Error(`The 40C3 font has no ${bad.join(" ")}`);
   if (needsSecondTap($("sendText"))) return;
-  const slot = slotNo();
-  await upload(ys.textUpload(slot, body, panel.width, panel.height), slot);
+  const slot = slotNo(), art = c3.renderText(text, chosen("style")), data = c3.encodeGif(art, chosen("color"));
+  const playSeconds = Math.max(10, Math.ceil((art.frames.length * art.delay) / 100));
+  await upload(ys.graphicUpload(slot, data, panel.width, panel.height, { playSeconds }), slot);
 });
 
-if (navigator.bluetooth) { say("Version 2. Close the LOY app, then connect."); $("connect").disabled = false; }
+if (navigator.bluetooth) { say("Version 3. Close the LOY app, then connect."); $("connect").disabled = false; }
 else say("This browser has no Web Bluetooth. On an iPhone, open this page in the Bluefy app.", true);
 </script>
 </body>

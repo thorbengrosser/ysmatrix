@@ -1,10 +1,12 @@
 """The browser port (web/ysmatrix.js) must produce the same bytes as the Python package."""
+import io
 import json
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from ysmatrix import commands as cmd
 from ysmatrix import framing, ystp
@@ -61,3 +63,24 @@ def test_gif_and_text_uploads_match(slot):
     body = cmd.text_body("Hello 40C3!", color=(117, 181, 75))
     text = js("ys.textUpload(d.s, ys.textBody('Hello 40C3!', {color: [117, 181, 75]}), 64, 64)", s=slot)
     assert [bytes(p) for p in text[:-1]] == cmd.text_upload(slot, body, 64, 64)[:-1]
+
+
+@pytest.mark.parametrize("text", ["thor", "Hi", "Wo gibt es Tschunk?", "ÄÖÜ äöü ß Größe 40C3 – (Jj) @ Saal Zuse, 23:42 Uhr?!"])
+@pytest.mark.parametrize("style", ["loud", "quiet"])
+def test_40c3_text_gif_decodes_to_the_drawn_frames(text, style):
+    module = (MODULE.parent / "c3text.js").as_uri()
+    code = f"""
+        import * as c3 from {json.dumps(module)};
+        const art = c3.renderText({json.dumps(text)}, {json.dumps(style)});
+        console.log(JSON.stringify({{ frames: art.frames.map((f) => Array.from(f)), delay: art.delay,
+            missing: c3.missing({json.dumps(text)}), gif: Array.from(c3.encodeGif(art, c3.COLORS.pink)) }}));
+    """
+    out = json.loads(subprocess.run(["node", "--input-type=module"], input=code, capture_output=True, text=True,
+                                    check=True).stdout)
+    palette = [(0, 0, 0), (0xEB, 0x5D, 0x9D), (0xDF, 0xEE, 0xD5)]
+    gif = Image.open(io.BytesIO(bytes(out["gif"])))
+    assert out["missing"] == [] and gif.size == (64, 64) and gif.n_frames == len(out["frames"])
+    for i, frame in enumerate(out["frames"]):
+        gif.seek(i)
+        assert gif.info["duration"] == out["delay"] * 10
+        assert gif.convert("RGB").tobytes() == bytes(b for v in frame for b in palette[v])
