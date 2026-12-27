@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ysmatrix</title>
+<style>
+  :root { --bg:#031202; --fg:#dfeed5; --key:#75b54b; --line:#3b5831; --warn:#f28931; color-scheme:dark }
+  * { box-sizing:border-box }
+  body { margin:0 auto; max-width:34rem; padding:1.25rem 1rem calc(2rem + env(safe-area-inset-bottom));
+         background:var(--bg); color:var(--fg); font:16px/1.45 ui-monospace,Menlo,monospace }
+  h1 { font-size:1.5rem; margin:0 } h2 { font-size:1rem; margin:0 0 .75rem; color:var(--key) }
+  section { border:1px solid var(--line); padding:1rem; margin-top:1rem }
+  button, input { font:inherit; min-height:48px; border-radius:0 }
+  button { width:100%; border:1px solid var(--key); background:none; color:var(--key); padding:.5rem }
+  button.main { background:var(--key); color:var(--bg); font-weight:700 }
+  button.confirm { background:var(--warn); border-color:var(--warn); color:var(--bg); font-weight:700 }
+  button:disabled { opacity:.4 }
+  input[type=text], input[type=number] { width:100%; background:#0b1f09; color:var(--fg); border:1px solid var(--line); padding:.5rem }
+  input[type=file] { width:100%; padding:.6rem 0 } input[type=range] { width:100%; accent-color:var(--key) }
+  input[type=color] { width:64px; flex:none; padding:4px; background:none; border:1px solid var(--line) }
+  :focus-visible { outline:3px solid var(--fg); outline-offset:2px }
+  label { display:block; margin:.75rem 0 .25rem } .row { display:flex; gap:.5rem; margin-top:.75rem }
+  #status { margin:.75rem 0; min-height:3em; overflow-wrap:anywhere } #status.err { color:var(--warn) }
+  progress { width:100%; height:12px; accent-color:var(--key) }
+  #slots { display:grid; grid-template-columns:repeat(auto-fill,minmax(56px,1fr)); gap:.5rem }
+  #preview { display:block; width:192px; height:192px; margin:.75rem auto 0; object-fit:contain; image-rendering:pixelated; background:#000 }
+  small { opacity:.8 } [hidden] { display:none !important }
+</style>
+</head>
+<body>
+<h1>ysmatrix</h1>
+<div id="status" role="status">Loading…</div>
+<progress id="bar" max="1" value="0" aria-label="Upload progress" hidden></progress>
+<button id="connect" class="main" disabled>Connect backpack</button>
+
+<div id="controls" hidden>
+  <section>
+    <h2>Panel</h2>
+    <label for="bright">Brightness <span id="brightVal"></span></label>
+    <input id="bright" type="range" min="1" max="15" value="8">
+    <div class="row"><button id="on">On</button><button id="off">Off</button></div>
+  </section>
+
+  <section>
+    <h2>Save to slot</h2>
+    <input id="slot" type="number" inputmode="numeric" min="0" max="59" value="59" aria-label="Slot number, 0 to 59">
+    <small id="slotNote"></small>
+  </section>
+
+  <section>
+    <h2>Picture or GIF</h2>
+    <input id="file" type="file" accept="image/gif,image/png,image/jpeg,.gif" aria-label="Choose a picture or GIF">
+    <img id="preview" alt="Chosen picture" hidden>
+    <div class="row"><button id="sendFile" class="main" disabled>Send picture</button></div>
+  </section>
+
+  <section>
+    <h2>Scrolling text</h2>
+    <div class="row" style="margin-top:0"><input id="text" type="text" maxlength="200" placeholder="Hello 40C3" aria-label="Text">
+    <input id="color" type="color" value="#75b54b" aria-label="Text colour"></div>
+    <div class="row"><button id="sendText" class="main">Send text</button></div>
+  </section>
+
+  <section>
+    <h2>Stored slots</h2>
+    <div id="slots"></div>
+    <div class="row"><button id="loop">Loop all</button></div>
+  </section>
+</div>
+
+<script type="module">
+import * as ys from "./ysmatrix.js";
+const $ = (id) => document.getElementById(id);
+let panel = null, used = [], picked = null, busy = false, armed = null;
+
+function say(msg, err = false) { $("status").textContent = msg; $("status").className = err ? "err" : ""; }
+
+function disarm() {
+  if (!armed) return;
+  armed.button.textContent = armed.label;
+  armed.button.classList.remove("confirm");
+  armed = null;
+}
+
+/** Run one action at a time, with the buttons locked and errors shown. */
+async function act(fn) {
+  if (busy) return;
+  busy = true;
+  document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  try { await fn(); }
+  catch (e) { if (e?.name === "NotFoundError") say("No backpack chosen."); else say(e?.message || String(e), true); }
+  finally {
+    busy = false;
+    $("bar").hidden = true;
+    document.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    $("sendFile").disabled = !picked;
+    $("loop").disabled = !used?.length;
+  }
+}
+
+const slotNo = () => {
+  const n = $("slot").valueAsNumber;
+  if (!Number.isInteger(n) || n < 0 || n > 59) throw new Error("The slot must be a number from 0 to 59");
+  return n;
+};
+
+function noteSlot() {
+  disarm();
+  const n = $("slot").valueAsNumber;
+  $("slotNote").textContent = used === null ? "Could not read which slots are in use." : used.includes(n) ? `Slot ${n} is in use. Sending replaces it.` : "";
+}
+
+function drawSlots() {
+  $("slots").replaceChildren(...(used ?? []).map((s) => {
+    const b = document.createElement("button");
+    b.textContent = s;
+    b.setAttribute("aria-label", `Show slot ${s}`);
+    b.onclick = () => act(async () => { await panel.show(s); say(`Showing slot ${s}.`); });
+    return b;
+  }));
+  if (!used?.length) $("slots").textContent = used ? "Nothing stored yet." : "Could not read the slots.";
+  noteSlot();
+}
+
+/** Uploading deletes what is in the slot, so a used (or unknown) slot takes a second tap. */
+function needsSecondTap(button) {
+  const n = slotNo();
+  if (armed?.button === button || (used && !used.includes(n))) { disarm(); return false; }
+  disarm();
+  armed = { button, label: button.textContent };
+  button.textContent = used ? `Replace slot ${n}? Tap again` : `Slot ${n} may be in use. Tap again`;
+  button.classList.add("confirm");
+  return true;
+}
+
+async function upload(payloads, slot) {
+  $("bar").value = 0;
+  $("bar").hidden = false;
+  say(`Sending to slot ${slot}. Keep this page open.`);
+  await panel.upload(payloads, slot, (p) => { $("bar").value = p; });
+  if (used && !used.includes(slot)) used = [...used, slot].sort((a, b) => a - b);
+  drawSlots();
+  say(`Done. Showing slot ${slot}.`);
+}
+
+$("connect").onclick = () => act(async () => {
+  if (panel?.connected) { panel.disconnect(); return; }
+  say("Choose the device starting with YS or TL.");
+  const p = await ys.Panel.request();
+  p.device.addEventListener("gattserverdisconnected", () => {
+    if (panel !== p) return;
+    $("controls").hidden = true;
+    $("connect").textContent = "Connect backpack";
+    say("Disconnected.");
+  });
+  say("Connecting…");
+  panel = p;
+  await p.connect();
+  const info = await p.info();
+  const level = await p.getBrightness();
+  if (level) $("bright").value = level;
+  $("brightVal").textContent = level ?? "";
+  say("Reading stored slots…");
+  used = await p.usedSlots();
+  drawSlots();
+  $("controls").hidden = false;
+  $("connect").textContent = "Disconnect";
+  say(`Connected to ${p.device.name || "panel"}, ${info.width}×${info.height}, firmware ${info.firmware || "unknown"}.`);
+});
+
+$("bright").oninput = () => { $("brightVal").textContent = $("bright").value; };
+$("bright").onchange = () => act(async () => { await panel.send(ys.brightness(+$("bright").value)); say(`Brightness ${$("bright").value}.`); });
+$("on").onclick = () => act(async () => { await panel.send(ys.power(true)); say("Panel on."); });
+$("off").onclick = () => act(async () => { await panel.send(ys.power(false)); say("Panel off."); });
+$("slot").oninput = noteSlot;
+$("loop").onclick = () => act(async () => { await panel.loop(used); say(`Looping ${used.length} slots.`); });
+
+$("file").onchange = () => act(async () => {
+  disarm();
+  picked = null;
+  $("preview").hidden = true;
+  const file = $("file").files[0];
+  if (!file) return;
+  const bytes = new Uint8Array(await file.arrayBuffer()), gif = ys.gifInfo(bytes);
+  const url = URL.createObjectURL(file), img = $("preview");
+  img.src = url;
+  await img.decode().catch(() => { throw new Error("That file could not be read as a picture"); });
+  const { width: w, height: h } = panel;
+  if (gif?.frames > 1) {
+    if (gif.width !== w || gif.height !== h) throw new Error(`Animated GIFs must be ${w}×${h}; this one is ${gif.width}×${gif.height}`);
+    picked = { data: bytes, playSeconds: Math.max(1, Math.ceil(gif.seconds - 1e-6)) };
+    say(`GIF with ${gif.frames} frames, ${gif.seconds.toFixed(1)} s, ${Math.ceil(bytes.length / 1024)} KB.`);
+  } else {
+    const c = Object.assign(document.createElement("canvas"), { width: w, height: h }), g = c.getContext("2d");
+    const k = Math.min(w / img.naturalWidth, h / img.naturalHeight), dw = Math.round(img.naturalWidth * k), dh = Math.round(img.naturalHeight * k);
+    g.fillRect(0, 0, w, h);
+    g.drawImage(img, (w - dw) >> 1, (h - dh) >> 1, dw, dh);
+    const px = g.getImageData(0, 0, w, h).data, rgb = new Uint8Array(w * h * 3);
+    for (let i = 0; i < w * h; i++) rgb.set(px.subarray(i * 4, i * 4 + 3), i * 3);
+    picked = { data: ys.encodeStill(rgb, w, h) };
+    say("Picture ready to send.");
+  }
+  img.hidden = false;
+});
+
+$("sendFile").onclick = () => act(async () => {
+  if (needsSecondTap($("sendFile"))) return;
+  const slot = slotNo(), { data, playSeconds } = picked;
+  await upload(ys.graphicUpload(slot, data, panel.width, panel.height, { playSeconds }), slot);
+});
+
+$("sendText").onclick = () => act(async () => {
+  const text = $("text").value.trim();
+  if (!text) throw new Error("Type some text first");
+  const color = $("color").value.match(/\w\w/g).map((x) => parseInt(x, 16));
+  const body = ys.textBody(text, { color });
+  if (needsSecondTap($("sendText"))) return;
+  const slot = slotNo();
+  await upload(ys.textUpload(slot, body, panel.width, panel.height), slot);
+});
+
+if (navigator.bluetooth) { say("Close the LOY app, then connect."); $("connect").disabled = false; }
+else say("This browser has no Web Bluetooth. On an iPhone, open this page in the Bluefy app.", true);
+</script>
+</body>
+</html>

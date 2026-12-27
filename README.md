@@ -86,6 +86,14 @@ An `AsyncClient` with the same methods exists for asyncio. See
 `hello.py`, `slideshow.py` (a folder of pictures as a playlist), `bounce.py` (live animation),
 `clock.py`, and `make_demo_images.py` (draws the two demo pictures above).
 
+## On a phone (experimental)
+
+[web/](web/) is a small browser version: connect, brightness, on/off, pictures, 64×64 GIFs,
+scrolling text and stored slots. It uses Web Bluetooth, which iPhone browsers lack by default, so
+open the page in the [Bluefy](https://apps.apple.com/app/id1492822055) app there. The page must be
+served over HTTPS, for example with GitHub Pages. Its bytes are tested against the Python package,
+but it has not been tried on a real panel yet.
+
 ## Supported devices
 
 These panels are sold under many brand names. If the seller tells you to use the **LOY PLAY** or
